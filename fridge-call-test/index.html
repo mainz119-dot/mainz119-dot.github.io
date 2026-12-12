@@ -72,6 +72,9 @@
 </head>
 <body>
 <div class="wrap">
+  <div id="errBanner" style="display:none;background:#4a1218;border:2px solid #ff5c5c;border-radius:12px;padding:14px 16px;margin-bottom:18px;font-size:20px">
+    <b>⚠️ 스크립트 오류</b><div id="errBannerMsg" class="mono" style="margin-top:6px;color:#ffd6d6"></div>
+  </div>
   <h1>패밀리허브 통화 테스트</h1>
   <p class="sub">냉장고 화면에서 이 페이지가 열렸다면, 위에서부터 하나씩 눌러 주세요.</p>
 
@@ -132,6 +135,15 @@
   var mic = { stream: null, ctx: null, analyser: null, raf: 0, data: null, active: false };
 
   function $(id) { return document.getElementById(id); }
+  function showError(msg) {
+    var b = document.getElementById("errBanner");
+    var m = document.getElementById("errBannerMsg");
+    if (b && m) { b.style.display = "block"; m.textContent = String(msg).slice(0, 400); }
+  }
+  window.onerror = function (msg, src, line, col) {
+    showError(msg + " (" + (src || "") + ":" + line + ")");
+    return false;
+  };
   function esc(s) {
     return String(s == null ? "" : s)
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -380,17 +392,23 @@
         var maxPct = 0;
         var loop = function () {
           if (!mic.active || !mic.analyser) { return; }
-          mic.analyser.getByteTimeDomainData(mic.data);
-          var sum = 0, d = mic.data, n = d.length;
-          for (var i = 0; i < n; i++) { var v = (d[i] - 128) / 128; sum += v * v; }
-          var rms = Math.sqrt(sum / n);
-          var pct = Math.min(100, Math.round(rms * 320));
-          if (pct > maxPct) { maxPct = pct; }
-          var fill = $("mFill"), pk = $("mPeak"), nowT = $("mNow"), maxT = $("mMax");
-          if (fill) { fill.style.width = pct + "%"; }
-          if (pk) { pk.style.left = maxPct + "%"; }
-          if (nowT) { nowT.textContent = pct + "%"; }
-          if (maxT) { maxT.textContent = maxPct + "%"; }
+          try {
+            mic.analyser.getByteTimeDomainData(mic.data);
+            var sum = 0, d = mic.data, n = d.length;
+            for (var i = 0; i < n; i++) { var v = (d[i] - 128) / 128; sum += v * v; }
+            var rms = Math.sqrt(sum / n);
+            var pct = Math.min(100, Math.round(rms * 320));
+            if (pct > maxPct) { maxPct = pct; }
+            var fill = $("mFill"), pk = $("mPeak"), nowT = $("mNow"), maxT = $("mMax");
+            if (fill) { fill.style.width = pct + "%"; }
+            if (pk) { pk.style.left = maxPct + "%"; }
+            if (nowT) { nowT.textContent = pct + "%"; }
+            if (maxT) { maxT.textContent = maxPct + "%"; }
+          } catch (e) {
+            log("음량 막대 오류 " + (e && e.name));
+            mic.active = false;
+            return;
+          }
           mic.raf = requestAnimationFrame(loop);
         };
         mic.raf = requestAnimationFrame(loop);
