@@ -562,14 +562,15 @@
     }
 
     var t0 = Date.now();
-    var pc1, pc2, done = false, timer = 0;
-    var cand1 = 0, cand2 = 0;
+    var pc1, pc2, done = false, timer = 0, t5 = 0;
+    var cand1 = 0, cand2 = 0, lastCand = "";
     var defaultIce = { iceServers: [] };
 
     function summary(ok, title, detailHtml) {
       if (done) { return; }
       done = true;
       if (timer) { clearTimeout(timer); }
+      if (t5) { clearTimeout(t5); }
       var ms = Date.now() - t0;
       try { if (pc1) { pc1.close(); } } catch (e) {}
       try { if (pc2) { pc2.close(); } } catch (e) {}
@@ -594,7 +595,11 @@
     pc1.onicecandidate = function (e) {
       if (e.candidate) {
         cand1++;
+        if (!lastCand && e.candidate.candidate) { lastCand = e.candidate.candidate; }
         try { pc2.addIceCandidate(e.candidate); } catch (err) { log("WebRTC: candidate1 넣기 실패 " + (err && err.name)); }
+      } else {
+        log("WebRTC: 1번 후보 수집 끝 (" + cand1 + "개)");
+        check();
       }
     };
     pc2.onicecandidate = function (e) {
@@ -604,30 +609,42 @@
       }
     };
 
+    // 성공 판정은 connectionState / iceConnectionState 둘 다 본다(구형 브라우저는 앞의 값이 없는 경우가 있음)
     var states = function () {
-      var s1 = pc1.connectionState || pc1.iceConnectionState || "?";
-      var s2 = pc2.connectionState || pc2.iceConnectionState || "?";
-      return [s1, s2];
+      return {
+        c1: pc1.connectionState || "(없음)",
+        i1: pc1.iceConnectionState || "(없음)",
+        c2: pc2.connectionState || "(없음)",
+        i2: pc2.iceConnectionState || "(없음)",
+        g1: pc1.iceGatheringState || "(없음)",
+        g2: pc2.iceGatheringState || "(없음)"
+      };
+    };
+    var okState = function (v) { return v === "connected" || v === "completed"; };
+
+    var bodyOf = function (s) {
+      return kv("연결 상태 (1번)", esc(s.c1) + " / ICE " + esc(s.i1)) +
+        kv("연결 상태 (2번)", esc(s.c2) + " / ICE " + esc(s.i2)) +
+        kv("ICE 후보 수집", esc(s.g1) + " / " + esc(s.g2)) +
+        kv("후보 개수", cand1 + " / " + cand2) +
+        kv("경과", (Date.now() - t0) + " ms") +
+        (lastCand ? '<div class="mono" style="margin-top:10px">첫 후보: ' + esc(lastCand) + '</div>' : "");
     };
 
     var check = function () {
       if (done) { return; }
       var s = states();
-      var okNow = (s[0] === "connected" || s[0] === "completed");
-      var bad = (s[0] === "failed" || s[1] === "failed" || s[0] === "closed");
-      var body =
-        kv("연결 상태 1", esc(s[0])) +
-        kv("연결 상태 2", esc(s[1])) +
-        kv("후보(ICE) 개수", cand1 + " / " + cand2) +
-        kv("경과", (Date.now() - t0) + " ms");
+      var okNow = okState(s.c1) || okState(s.i1) || okState(s.c2) || okState(s.i2);
+      var bad = (s.c1 === "failed" || s.i1 === "failed" || s.c2 === "failed" || s.i2 === "failed");
+      var body = bodyOf(s);
       if (okNow) {
-        summary(true, "state=" + s[0], body +
+        summary(true, "connected (" + s.c1 + " / ICE " + s.i1 + ")", body +
           '<div class="hint">✅ 같은 기기 안에서 WebRTC 연결이 성립했습니다. 이 브라우저에는 WebRTC 기능이 살아 있습니다.<br>' +
           '(실제 통화는 외부 서버·네트워크를 거치므로 별도 확인이 필요합니다.)</div>');
         return;
       }
       if (bad) {
-        summary(false, "state=" + s[0], body +
+        summary(false, "failed (" + s.c1 + ")", body +
           '<div class="hint">❌ 연결이 실패 상태가 되었습니다. 냉장고 네트워크나 브라우저의 WebRTC 지원이 막혀 있을 수 있습니다.</div>');
         return;
       }
@@ -638,6 +655,8 @@
     if (pc1.addEventListener) {
       pc1.addEventListener("connectionstatechange", check);
       pc1.addEventListener("iceconnectionstatechange", check);
+      pc1.addEventListener("icegatheringstatechange", check);
+      pc2.addEventListener("connectionstatechange", check);
       pc2.addEventListener("iceconnectionstatechange", check);
     }
     if (pc1.oniceconnectionstatechange !== undefined) { pc1.oniceconnectionstatechange = check; }
@@ -652,13 +671,28 @@
       log("WebRTC: addTransceiver 불가 → dataChannel 사용");
     }
 
+    // 5초가 지나도 후보가 하나도 없으면, 그 사실을 먼저 짚어 준다
+    t5 = setTimeout(function () {
+      if (done) { return; }
+      var s = states();
+      if (cand1 === 0 && cand2 === 0) {
+        var b = $("rtcBody");
+        if (b) {
+          b.innerHTML = bodyOf(s) +
+            '<div class="hint">⚠️ 5초가 지나도록 ICE 후보가 하나도 만들어지지 않았습니다. 이 기기/네트워크가 WebRTC의 연결 경로(로컬 후보)를 막고 있으면 이렇게 됩니다. 실제 통화도 어려울 가능성이 높습니다. 계속 15초까지 기다려 봅니다.</div>';
+        }
+        log("WebRTC: 5초 경과 · 후보 0개 · gathering=" + s.g1);
+      }
+    }, 5000);
+
     timer = setTimeout(function () {
       var s = states();
-      var body = kv("연결 상태 1", esc(s[0])) + kv("연결 상태 2", esc(s[1])) +
-        kv("후보(ICE) 개수", cand1 + " / " + cand2) + kv("경과", (Date.now() - t0) + " ms");
-      summary(false, "12초 시간 초과 (state=" + s[0] + ")", body +
-        '<div class="hint">12초 안에 connected 상태가 되지 않았습니다. 냉장고 네트워크가 막혀 있거나, 브라우저가 WebRTC를 부분적으로만 지원할 수 있습니다. 위의 상태 값을 그대로 알려 주세요.</div>');
-    }, 12000);
+      var tail = (cand1 === 0 && cand2 === 0)
+        ? "ICE 후보가 0개입니다. 브라우저가 WebRTC 연결 경로를 만들지 못한 상태로, 통화도 어려울 가능성이 높습니다."
+        : "후보는 만들어졌지만 연결까지 가지 못했습니다. 냉장고 네트워크(공유기·방화벽)가 UDP를 막고 있을 수 있습니다.";
+      summary(false, "15초 시간 초과 (" + s.c1 + ")", bodyOf(s) +
+        '<div class="hint">' + esc(tail) + ' 위의 상태 값을 그대로 알려 주세요.</div>');
+    }, 15000);
 
     log("WebRTC: offer 생성 시작");
 
