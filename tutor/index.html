@@ -373,8 +373,62 @@
   }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
+  /* ---------------------------------------------------- 2D 가벼운 무대 (stage2d.js) */
+  /* WebGL·Three.js 없이 정지 이미지 3장(입 다묾/중간/벌림)을 겹쳐 립싱크합니다. */
+  #stage2d { position: absolute; top: 0; left: 0; right: 0; bottom: 0; overflow: hidden; pointer-events: none; }
+  .s2d-glow {
+    position: absolute; left: 50%; top: 42%; width: 80vmin; height: 80vmin; margin-left: -40vmin; margin-top: -40vmin;
+    border-radius: 50%; pointer-events: none;
+    background: radial-gradient(circle, var(--glow, rgba(60, 232, 198, 0.2)) 0%, rgba(0, 0, 0, 0) 64%);
+    opacity: 0.45;
+  }
+  .s2d-char {
+    position: absolute; top: 0; bottom: 0; left: 50%; height: 100%;
+    -webkit-transform: translateX(-50%); transform: translateX(-50%);
+  }
+  .s2d-stack {
+    position: relative; height: 100%;
+    -webkit-transform-origin: 50% 100%; transform-origin: 50% 100%;
+  }
+  .s2d-img {
+    display: block; height: 100%; width: auto; max-width: none;
+    -webkit-user-select: none; user-select: none; -webkit-user-drag: none;
+  }
+  .s2d-over { position: absolute; top: 0; left: 0; width: 100%; height: 100%; opacity: 0; }
+  .s2d-wave {
+    position: absolute; left: 50%; bottom: 6.5%; height: 38px;
+    display: flex; align-items: center; justify-content: center;
+    -webkit-transform: translateX(-50%); transform: translateX(-50%);
+    opacity: 0; transition: opacity 0.18s ease; pointer-events: none;
+  }
+  .s2d-root.speaking .s2d-wave { opacity: 1; }
+  .s2d-wave i {
+    display: block; width: calc(4px * var(--s)); height: 4px; margin: 0 calc(2px * var(--s));
+    border-radius: 99px; background: var(--s2d-accent, #3CE8C6); opacity: 0.8;
+  }
+  .s2d-dots {
+    position: absolute; left: 50%; top: 15%; margin-left: 20%; display: none; align-items: center;
+    padding: calc(6px * var(--s)) calc(11px * var(--s)); border-radius: 100px;
+    background: rgba(10, 20, 31, 0.72); border: 1px solid var(--chipStroke);
+  }
+  .s2d-root.pose-thinking .s2d-dots { display: flex; }
+  .s2d-dots i {
+    display: block; width: 7px; height: 7px; margin: 0 2px; border-radius: 50%;
+    background: var(--s2d-accent, #3CE8C6); opacity: 0.3;
+    animation: s2dPulse 1.1s ease-in-out infinite;
+  }
+  .s2d-dots i:nth-child(2) { animation-delay: 0.16s; }
+  .s2d-dots i:nth-child(3) { animation-delay: 0.32s; }
+  @keyframes s2dPulse {
+    0%, 100% { opacity: 0.25; transform: translateY(0); }
+    50% { opacity: 1; transform: translateY(-3px); }
+  }
+  /* 2D 가벼운 모드에서는 흐린 빛무리(blur·mix-blend-mode)를 끄고 배경 전환도 부드럽게 최소화 */
+  html.render-2d .blob { display: none; }
+  html.render-2d #vignette { background: radial-gradient(82% 62% at 50% 38%, rgba(0,0,0,0) 48%, rgba(0,0,0,0.36) 100%); }
   @media (prefers-reduced-motion: reduce) {
     .blob { animation: none; }
+    .s2d-dots i { animation: none; }
   }
 </style>
 </head>
@@ -457,10 +511,16 @@
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script>
-/* 첫 프레임 준비: 저장된 캐릭터·저사양 모드(?low=1)를 avatar.js 가 읽기 전에 URL 에 반영합니다. */
+/* 첫 프레임 준비(앱 스크립트보다 먼저 실행):
+ *  1) 캐릭터 표시 방식 결정 — 2D 가벼운 모드(3D 파일 0바이트) / 3D 모드
+ *      · localStorage 크래시 플래그(3D 시작 전 기록 → 로드 완료 후 해제)가 남아 있으면 무조건 2D 안전 모드로 복귀
+ *      · ?mode=2d / ?mode=3d 로 이번 방문만 강제, 저장값(renderMode)이 그다음
+ *      · 저장값이 없으면 Tizen·FamilyHub·SamsungBrowser(냉장고)는 2D, 그 외 브라우저는 3D
+ *  2) 저장된 캐릭터·저사양 3D(?low=1)를 URL 에 반영 */
 (function () {
+  var P = 'avatarTutorWeb.';
+  var info = { mode: '2d', reason: 'fallback', urlMode: '', stored: '', fridgeLike: false, crashRecovered: false, crashAt: '' };
   try {
-    var P = 'avatarTutorWeb.';
     var q = {};
     var s = location.search ? location.search.substring(1) : '';
     if (s) {
@@ -473,8 +533,54 @@
       });
     }
     var storedChar = '';
-    try { storedChar = localStorage.getItem(P + 'character') || ''; } catch (e) {}
+    var storedMode = '';
+    var crashFlag = false;
+    var crashAt = '';
+    try {
+      storedChar = localStorage.getItem(P + 'character') || '';
+      var rm = localStorage.getItem(P + 'renderMode');
+      if (rm === '2d' || rm === '3d') storedMode = rm;
+      crashFlag = localStorage.getItem(P + 'crashFlag3d') === '1';
+      crashAt = localStorage.getItem(P + 'crashFlag3dAt') || '';
+    } catch (e) {}
     if (!q.c && storedChar) q.c = storedChar;
+
+    var ua = (navigator.userAgent || '');
+    var fridgeLike = /Tizen|FamilyHub|Family\s*Hub|SamsungBrowser|SmartHub/i.test(ua);
+    var mk = String(q.mode || '').toLowerCase();
+    var urlMode = '';
+    if (mk === '2d' || mk === 'safe' || mk === '2dsafe' || mk === '2d-safe') urlMode = '2d';
+    else if (mk === '3d' || mk === '3d-light' || mk === 'lite') urlMode = '3d';
+
+    var mode, reason;
+    if (crashFlag) {
+      // 3D 로딩 중 크래시가 났던 흔적 → 자동으로 2D 안전 모드로 복귀하고 저장값도 2D 로 바꿔 둡니다.
+      mode = '2d'; reason = 'crash-guard';
+      info.crashRecovered = true;
+      info.crashAt = crashAt;
+      try {
+        localStorage.setItem(P + 'renderMode', '2d');
+        localStorage.removeItem(P + 'crashFlag3d');
+        localStorage.removeItem(P + 'crashFlag3dAt');
+        localStorage.setItem(P + 'crashNotice', '1');
+      } catch (e) {}
+    } else if (urlMode) {
+      mode = urlMode; reason = 'url';
+    } else if (storedMode) {
+      mode = storedMode; reason = 'saved';
+    } else if (fridgeLike) {
+      mode = '2d'; reason = 'fridge-default';
+    } else {
+      mode = '3d'; reason = 'default';
+    }
+    info.mode = mode; info.reason = reason; info.urlMode = urlMode; info.stored = storedMode; info.fridgeLike = fridgeLike;
+    window.__tutorModeInfo = info;
+    try {
+      var de = document.documentElement;
+      var dc = String(de.className || '').replace(/\brender-3d\b/g, '').replace(/\brender-2d\b/g, '');
+      de.className = (dc.replace(/^\s+|\s+$/g, '') ? dc.replace(/^\s+|\s+$/g, '') + ' ' : '') + 'render-' + mode;
+    } catch (e) {}
+
     var explicitLow = (q.low === '1' || q.low === '0') ? q.low : null;
     if (explicitLow === null) {
       var lowOn = true;
@@ -487,13 +593,14 @@
     if (window.history && history.replaceState) {
       history.replaceState(null, '', location.pathname + '?' + out.join('&') + location.hash);
     }
-  } catch (e) { window.__tutorUrlLow = null; }
+  } catch (e) {
+    window.__tutorUrlLow = null;
+    window.__tutorModeInfo = info;
+  }
 })();
 </script>
 
-<!-- three.js r160 + @pixiv/three-vrm 3.6.1 (로컬 번들, 외부 CDN 미사용) -->
-<script src="vrm-bundle.js"></script>
-<script src="avatar.js"></script>
+<!-- 3D(vrm-bundle.js·avatar.js)는 app.js 가 3D 모드일 때만 동적으로 불러옵니다. 2D 모드에서는 내려받지 않습니다. -->
 <script src="app.js"></script>
 </body>
 </html>

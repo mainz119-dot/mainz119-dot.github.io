@@ -1,12 +1,14 @@
 /*
  * 3D AI 회화 튜터 (웹) — 패밀리허브 냉장고(타이젠 삼성 인터넷)·일반 웹 브라우저용
  *
- *  · 3D 캐릭터 5명·배경 5종·립싱크: avatar.js / vrm-bundle.js (로컬 번들) 재사용
+ *  · 캐릭터 5명·배경 5종·립싱크 — 두 가지 표시 방식(⚙️ 설정에서 선택):
+ *      - 2D 가벼운 모드(냉장고·타이젠 기본값): stage2d.js 정지 이미지 3장 + RMS 립싱크. 3D 파일 0바이트
+ *      - 3D 모드: avatar.js / vrm-bundle.js 를 그때만 동적으로 로드, 크래시 가드(localStorage 플래그) 적용
  *  · 실시간 음성 대화: Gemini Live API BidiGenerateContent (브라우저 WebSocket)
  *      - 입력: getUserMedia → AudioWorklet(폴백 ScriptProcessorNode) → 16kHz Int16 PCM
  *      - 출력: 24kHz PCM → AudioContext 스케줄 재생 → 재생 진폭(RMS)으로 립싱크
  *      - 냉장고 반이중 에코 차단(기본 켜짐): AI가 말하는 동안 + 끝난 뒤 450ms 무음 PCM 전송
- *  · 냉장고 최적화: 저사양 3D 모드(기본 켜짐 · 픽셀 1배 · ~26fps · 효과 끔), 큰 터치 UI
+ *  · 냉장고 최적화: 2D 기본 · 3D 저사양(픽셀 1배 · ~26fps · 효과 끔 · 텍스처 축소), 큰 터치 UI
  *  · 자막 ☆ → 내 복습 노트(localStorage) · 중국어 성조 병음(pinyin.tsv) · ✨ 데모(Web Speech)
  *  · API 키는 코드에 넣지 않고 ⚙️ 설정에서 입력받아 이 브라우저의 localStorage 에만 저장
  *
@@ -15,7 +17,7 @@
 (function () {
   'use strict';
 
-  var VERSION = 'web-1.0.0';
+  var VERSION = 'web-1.1.0';
 
   // ====================================================================== 기본 유틸
   function $(id) { return document.getElementById(id); }
@@ -72,8 +74,16 @@
   var PFX = 'avatarTutorWeb.';
   var storage = {
     get: function (k) { try { return window.localStorage.getItem(PFX + k); } catch (e) { return null; } },
-    set: function (k, v) { try { window.localStorage.setItem(PFX + k, String(v)); } catch (e) {} }
+    set: function (k, v) { try { window.localStorage.setItem(PFX + k, String(v)); } catch (e) {} },
+    remove: function (k) { try { window.localStorage.removeItem(PFX + k); } catch (e) {} }
   };
+
+  // ====================================================================== 캐릭터 표시 방식(2D 가벼운 모드 / 3D)
+  // index.html 첫 스크립트가 정한 결정을 그대로 씁니다.
+  var MODE_INFO = (window.__tutorModeInfo && typeof window.__tutorModeInfo === 'object')
+    ? window.__tutorModeInfo
+    : { mode: '2d', reason: 'fallback', fridgeLike: false, crashRecovered: false };
+  var INITIAL_RENDER_MODE = MODE_INFO.mode === '3d' ? '3d' : '2d';
 
   // ====================================================================== 카탈로그(캐릭터·언어·난이도)
   var DEFAULT_MODEL = 'gemini-4-live';
@@ -348,8 +358,9 @@
     profileAge: parseInt(storage.get('profileAge'), 10) || 0,
     profileStage: storage.get('profileStage') || '',
     echoBlock: storage.get('echoBlock') !== '0',   // 냉장고 기본값 켜짐
-    lowSpec: storage.get('lowSpec') !== '0',       // 냉장고 기본값 켜짐
-    introShown: storage.get('introShown') === '1'
+    lowSpec: storage.get('lowSpec') !== '0',       // 3D 모드에서 저사양 설정(기본 켜짐)
+    introShown: storage.get('introShown') === '1',
+    renderMode: (storage.get('renderMode') === '3d' || storage.get('renderMode') === '2d') ? storage.get('renderMode') : INITIAL_RENDER_MODE
   };
 
   function currentProfile() {
@@ -1579,7 +1590,14 @@
     notesFilter: 'all',
     notesQuery: '',
     pendingModeSwitch: false,
-    urlLow: (window.__tutorUrlLow === '1' || window.__tutorUrlLow === '0') ? window.__tutorUrlLow : null
+    urlLow: (window.__tutorUrlLow === '1' || window.__tutorUrlLow === '0') ? window.__tutorUrlLow : null,
+    // 캐릭터 표시 방식: '2d' = 2D 가벼운 모드(냉장고 안전), '3d' = 입체 캐릭터
+    renderMode: INITIAL_RENDER_MODE,
+    renderModeReason: MODE_INFO.reason || '',
+    crashRecovered: !!MODE_INFO.crashRecovered,
+    stageFallback: false,
+    stage2dLoading: false,
+    crashWatchTimer: 0
   };
 
   // ====================================================================== 화면 요소
@@ -2172,7 +2190,7 @@
       title: 'Gemini API 키가 필요해요',
       build: function (body) {
         body.appendChild(makeEl('div', 'introText',
-          'Google AI Studio에서 무료 키를 발급해 ⚙️ 설정에 넣으면 실시간 대화를 할 수 있어요.\n\n키 없이도 ✨ 데모로 3D 캐릭터와 음성을 체험할 수 있습니다.'));
+          'Google AI Studio에서 무료 키를 발급해 ⚙️ 설정에 넣으면 실시간 대화를 할 수 있어요.\n\n키 없이도 ✨ 데모로 캐릭터와 음성을 체험할 수 있습니다.'));
       },
       actions: [
         { label: '닫기', cls: '', onClick: function (close) { close(); } },
@@ -2204,7 +2222,8 @@
           '· 캐릭터마다 AI 이름·목소리·말투가 달라요 — 통화 중에 칩을 눌러 바로 바꿀 수 있어요\n' +
           '· 두 사람의 말이 자막으로 쌓이고, 중국어는 병음도 보여 줘요\n' +
           '· 자막 옆 ☆ 를 누르면 내 복습 노트에 담겨요 — 📚 에서 다시 듣고 외울 수 있어요\n' +
-          '· 냉장고에서는 ⚙️ 설정의 [반이중 에코 차단]·[저사양 3D 모드]가 기본으로 켜져 있어요\n\n' +
+          '· 냉장고에서는 2D 가벼운 모드로 열려 3D를 내려받지 않아요 (⚙️ 설정의 [캐릭터 표시 방식]에서 3D로 바꿀 수 있고, 3D가 문제를 일으키면 다음 새로고침 때 자동으로 2D로 돌아와요)\n' +
+          '· ⚙️ 설정의 [반이중 에코 차단]이 기본으로 켜져 있어요\n\n' +
           '먼저 Google AI Studio에서 무료 API 키를 발급해 ⚙️ 설정에 넣어 주세요. 키는 코드에 없고 이 브라우저에만 저장돼요. 키가 없어도 ✨ 데모로 바로 체험할 수 있어요.'));
       },
       actions: [
@@ -2231,6 +2250,8 @@
     var editorRef = null;
     var initialLow = state.urlLow !== null ? (state.urlLow === '1') : prefs.lowSpec;
     var revertLow = initialLow;
+    var modeList = null;
+    var pickedRender = state.renderMode === '3d' ? '3d' : '2d';
     openSheet({
       title: '⚙️ 설정',
       build: function (body) {
@@ -2273,6 +2294,24 @@
         editorRef = buildProfileEditor(profBox, currentProfile());
         body.appendChild(profBox);
 
+        // 캐릭터 표시 방식 — 2D 가벼운 모드(냉장고 추천) / 3D 모드
+        body.appendChild(makeEl('div', 'sectionTitle', '캐릭터 표시 방식'));
+        modeList = makeEl('div', 'optList');
+        function renderModeOptions() {
+          modeList.innerHTML = '';
+          var b2 = optionItem('🪶 2D 가벼운 모드 (냉장고 추천)', '3D 그래픽·WebGL을 쓰지 않아 냉장고에서 가장 안전하고 빨라요. 음성 대화·자막·병음·노트는 모두 그대로예요.', pickedRender === '2d', function () { pickedRender = '2d'; renderModeOptions(); });
+          b2.id = 'setRender2d';
+          b2.setAttribute('data-mode', '2d');
+          var b3 = optionItem('🧊 3D 모드', '입체 캐릭터. 켜는 도중 문제(크래시)가 생기면 다음 새로고침 때 자동으로 2D 가벼운 모드로 돌아와요.', pickedRender === '3d', function () { pickedRender = '3d'; renderModeOptions(); });
+          b3.id = 'setRender3d';
+          b3.setAttribute('data-mode', '3d');
+          modeList.appendChild(b2);
+          modeList.appendChild(b3);
+        }
+        renderModeOptions();
+        body.appendChild(modeList);
+        body.appendChild(makeEl('span', 'desc', '고른 뒤 [저장]을 누르면 화면을 다시 열어 적용해요. 2D 모드에서는 3D 파일(vrm-bundle·모델)을 내려받지 않아요. 3D 모드를 켜는 중 크래시가 나면 다음 새로고침 때 자동으로 2D로 복귀합니다.'));
+
         // 냉장고·저사양 토글
         body.appendChild(makeEl('div', 'sectionTitle', '냉장고·저사양 설정'));
 
@@ -2297,7 +2336,7 @@
         var lowText = makeEl('span', '');
         lowText.appendChild(makeEl('span', 't', '저사양 3D 모드'));
         lowText.appendChild(makeEl('span', 'desc',
-          "3D 화면을 가볍게(픽셀 1배 · 초당 약 26장 · 반짝임·입자 효과 끔) 그려 느린 기기에서도 끊기지 않게 해요. 지금 바로 적용되고, 다시 열어도 유지돼요. 냉장고 기본값 '켜짐'."));
+          "3D 모드에서만 쓰는 설정이에요. 3D 화면을 가볍게(픽셀 1배 · 초당 약 26장 · 효과 끔 · 텍스처 축소) 그려 느린 기기에서도 버티게 해요. 지금 바로 적용되고, 다시 열어도 유지돼요. 기본값 '켜짐'."));
         lowLabel.appendChild(lowBox);
         lowLabel.appendChild(lowText);
         body.appendChild(lowLabel);
@@ -2322,7 +2361,7 @@
         body.appendChild(btnRow);
 
         body.appendChild(makeEl('div', 'desc',
-          '키는 이 브라우저에만 저장되고(localStorage), 음성은 Gemini Live API로만 전송됩니다. 프로필(이름·나이·수준)도 이 브라우저에만 저장되고 통화할 때 선생님 지시에만 쓰입니다. 실시간 대화는 gemini-4-live(무료 티어)를 쓰고, 연결 테스트는 모델 확인 + WebSocket 세션 열기까지 실제로 확인합니다. 키가 없어도 ✨ 데모로 3D 캐릭터와 음성을 먼저 확인할 수 있어요.'));
+          '키는 이 브라우저에만 저장되고(localStorage), 음성은 Gemini Live API로만 전송됩니다. 프로필(이름·나이·수준)도 이 브라우저에만 저장되고 통화할 때 선생님 지시에만 쓰입니다. 실시간 대화는 gemini-4-live(무료 티어)를 쓰고, 연결 테스트는 모델 확인 + WebSocket 세션 열기까지 실제로 확인합니다. 키가 없어도 ✨ 데모로 캐릭터와 음성을 먼저 확인할 수 있어요.'));
 
         function showTest(text, cls) {
           testResult.classList.remove('off', 'ok', 'bad');
@@ -2376,11 +2415,27 @@
             storage.set('model', prefs.model);
             storage.set('echoBlock', prefs.echoBlock ? '1' : '0');
             storage.set('lowSpec', prefs.lowSpec ? '1' : '0');
+            // 캐릭터 표시 방식: 바뀐 경우에만 화면을 다시 열어 새 무대를 불러옵니다.
+            var picked = pickedRender === '3d' ? '3d' : '2d';
+            var modeChanged = picked !== state.renderMode;
+            storage.set('renderMode', picked);
+            if (picked === '3d') {
+              // 크래시 플래그는 다음 페이지가 3D 로딩을 실제로 시작할 때(startStage) 기록합니다.
+              if (modeChanged) storage.remove('crashNotice');
+            } else {
+              clearCrashFlag3d();
+              storage.remove('crashNotice');
+            }
             saved = true;
             revertLow = prefs.lowSpec;
-            avatarCall('setLowSpec', [prefs.lowSpec]);
+            if (!modeChanged) avatarCall('setLowSpec', [prefs.lowSpec]);
             if (editorRef) saveProfileFields(editorRef.getProfile());
             close();
+            if (modeChanged) {
+              stripUrlModeParam(); // ?mode=2d 같은 주소값이 저장값을 덮지 않게
+              try { location.reload(); } catch (e) {}
+              return;
+            }
             if (prefs.apiKey) toast('저장했어요. 📞 를 눌러 실시간 대화를 시작해 보세요.', 2200);
           }
         }
@@ -3190,10 +3245,150 @@
     });
   }
 
-  // ====================================================================== 아바타 준비
+  // ====================================================================== 아바타 준비 · 캐릭터 무대 로딩
   function setPose(p) { avatarCall('setPose', [p]); }
 
+  /** 주소의 ?mode=2d / ?mode=3d 를 ?low 값만 남기고 뺍니다(저장한 표시 방식이 적용되게). */
+  function stripUrlModeParam() {
+    try {
+      if (!window.history || !history.replaceState) return;
+      var s = location.search ? location.search.substring(1) : '';
+      if (!s) return;
+      var out = [];
+      s.split('&').forEach(function (kv) {
+        if (!kv) return;
+        var i = kv.indexOf('=');
+        var k = decodeURIComponent(i < 0 ? kv : kv.substring(0, i));
+        if (k.toLowerCase() === 'mode') return;
+        out.push(kv);
+      });
+      history.replaceState(null, '', location.pathname + (out.length ? '?' + out.join('&') : '') + location.hash);
+    } catch (e) {}
+  }
+
+  // 크래시 가드: 3D 시작 전에 플래그를 남기고, 3D 모델이 실제로 뜨고 몇 프레임 그려진 뒤에 지웁니다.
+  // 3D 로딩 중 렌더러가 죽으면 이 플래그가 남아, 다음 새로고침에 index.html 첫 스크립트가 2D로 복귀시킵니다.
+  function setCrashFlag3d() {
+    try {
+      storage.set('crashFlag3d', '1');
+      storage.set('crashFlag3dAt', String(new Date().getTime()));
+    } catch (e) {}
+  }
+  function clearCrashFlag3d() {
+    try { storage.remove('crashFlag3d'); storage.remove('crashFlag3dAt'); } catch (e) {}
+  }
+
+  /** 3D 스크립트는 3D 모드일 때만 동적으로 불러옵니다(2D 모드에서는 0바이트). */
+  function loadStageScript(src, done) {
+    try {
+      var s = document.createElement('script');
+      s.async = false;
+      s.src = src;
+      var called = false;
+      function fin(ok) { if (called) return; called = true; done(!!ok); }
+      s.onload = function () { fin(true); };
+      s.onerror = function () { fin(false); };
+      var head = document.head || document.getElementsByTagName('head')[0] || document.documentElement;
+      head.appendChild(s);
+    } catch (e) { done(false); }
+  }
+
+  function markRenderClass(mode) {
+    try {
+      var de = document.documentElement;
+      var c = String(de.className || '').replace(/\brender-3d\b/g, '').replace(/\brender-2d\b/g, '');
+      c = c.replace(/^\s+|\s+$/g, '');
+      de.className = (c ? c + ' ' : '') + 'render-' + (mode === '3d' ? '3d' : '2d');
+    } catch (e) {}
+  }
+
+  function showStageError() {
+    var fb = $('fallback');
+    if (fb) { fb.style.display = 'flex'; fb.innerHTML = '화면을 불러오지 못했어요.<br>잠시 후 새로고침해 주세요.'; }
+  }
+
+  /** 3D 초기화 실패(스크립트 로드 실패·WebGL 없음·시간 초과·모델 오류) → 2D 안전 모드로 즉시 전환 */
+  function fallbackToSafe2d(note) {
+    if (state.renderMode !== '3d' && state.stage2dLoading) return;
+    state.stageFallback = true;
+    state.renderMode = '2d';
+    state.renderModeReason = 'fallback';
+    state.stage2dLoading = true;
+    state.avatarReady = false;
+    if (state.crashWatchTimer) { clearInterval(state.crashWatchTimer); state.crashWatchTimer = 0; }
+    clearCrashFlag3d();
+    storage.set('renderMode', '2d');
+    markRenderClass('2d');
+    var fb = $('fallback'); if (fb) fb.style.display = 'none';
+    var st = $('stage'); if (st) st.innerHTML = '';
+    toast(note || '3D 화면을 열지 못해 2D 가벼운 모드로 열었어요', 3200);
+    loadStageScript('stage2d.js', function (ok) {
+      state.stage2dLoading = false;
+      if (!ok) { showStageError(); return; }
+      waitAvatar();
+    });
+  }
+
+  function startStage() {
+    if (state.renderMode !== '3d') {
+      state.renderMode = '2d';
+      markRenderClass('2d');
+      loadStageScript('stage2d.js', function (ok) {
+        if (!ok) { showStageError(); return; }
+        waitAvatar();
+      });
+      return;
+    }
+    // 3D 모드: 시작 전에 크래시 플래그를 남깁니다(모델이 뜬 뒤 watch3dStage 가 해제).
+    markRenderClass('3d');
+    setCrashFlag3d();
+    loadStageScript('vrm-bundle.js', function (ok1) {
+      if (!ok1) { fallbackToSafe2d('3D 스크립트를 불러오지 못해 2D 가벼운 모드로 열었어요'); return; }
+      loadStageScript('avatar.js', function (ok2) {
+        if (!ok2) { fallbackToSafe2d('3D 스크립트를 불러오지 못해 2D 가벼운 모드로 열었어요'); return; }
+        waitAvatar();
+        var t0 = new Date().getTime();
+        var iv = setInterval(function () {
+          if (state.renderMode !== '3d') { clearInterval(iv); return; }
+          if (state.avatarReady) { clearInterval(iv); return; }
+          var D = window.__avatarDebug;
+          var dead = !!(D && D.webgl === false);
+          if (dead || (new Date().getTime() - t0) > 15000) {
+            clearInterval(iv);
+            fallbackToSafe2d();
+          }
+        }, 250);
+      });
+    });
+  }
+
+  /** 3D 모드가 실제로 준비됐는지 지켜보다가, 모델 로드가 끝나면 크래시 플래그를 해제합니다. */
+  function watch3dStage() {
+    if (state.crashWatchTimer) { clearInterval(state.crashWatchTimer); state.crashWatchTimer = 0; }
+    if (state.renderMode !== '3d') return;
+    var t0 = new Date().getTime();
+    state.crashWatchTimer = setInterval(function () {
+      if (state.renderMode !== '3d') { clearInterval(state.crashWatchTimer); state.crashWatchTimer = 0; return; }
+      var D = window.__avatarDebug || {};
+      if (D.modelError) {
+        clearInterval(state.crashWatchTimer); state.crashWatchTimer = 0;
+        fallbackToSafe2d('3D 아바타를 불러오지 못해 2D 가벼운 모드로 열었어요');
+        return;
+      }
+      if (D.modelReady && (D.frames || 0) >= 3) {
+        clearInterval(state.crashWatchTimer); state.crashWatchTimer = 0;
+        clearCrashFlag3d(); // 3D 로드 완료 — 이제 크래시 플래그를 지웁니다.
+        return;
+      }
+      if (new Date().getTime() - t0 > 120000) {
+        // 너무 오래 걸리면 플래그를 남겨 두어 다음 새로고침 때 2D로 안전하게 돌아오게 합니다.
+        clearInterval(state.crashWatchTimer); state.crashWatchTimer = 0;
+      }
+    }, 300);
+  }
+
   function onAvatarReady() {
+    if (state.avatarReady) return;
     state.avatarReady = true;
     var c = activeCharacter();
     avatarCall('setMode', [prefs.mode]);
@@ -3202,6 +3397,7 @@
     avatarCall('setCharacter', [c.id, c.bg]);
     if (prefs.background) avatarCall('setBackground', [prefs.background]);
     avatarCall('setPose', ['idle']);
+    if (state.renderMode === '3d') watch3dStage();
   }
 
   function waitAvatar() {
@@ -3264,10 +3460,19 @@
     syncChips();
     syncNotesBadge();
     bindStaticHandlers();
-    waitAvatar();
+    startStage();
 
     // 병음 표는 뒤에서 미리 읽어 둡니다(249KB).
     try { ZhPinyin.load(); } catch (e) {}
+
+    if (state.crashRecovered) {
+      // 3D 로딩 중 크래시가 남긴 플래그를 소비해 2D로 복귀한 경우 — 한 번만 알려 줍니다.
+      storage.remove('crashNotice');
+      setTimeout(function () {
+        toast('🛡️ 3D 화면을 켜던 중 문제가 생겨 2D 가벼운 모드로 열었어요', 3600);
+      }, 900);
+      status('🛡️ 3D 로드 문제로 2D 가벼운 모드로 열었어요 — ⚙️ 설정에서 다시 시도할 수 있어요', C.warn);
+    }
 
     if (!prefs.introShown) {
       prefs.introShown = true;
@@ -3289,7 +3494,10 @@
       return {
         hasApiKey: !!prefs.apiKey, apiKeyLen: (prefs.apiKey || '').length, model: prefs.model, mode: prefs.mode,
         level: prefs.level, topic: prefs.topic, character: prefs.character, background: prefs.background,
-        echoBlock: prefs.echoBlock, lowSpec: prefs.lowSpec, profile: p, urlLow: state.urlLow
+        echoBlock: prefs.echoBlock, lowSpec: prefs.lowSpec, profile: p, urlLow: state.urlLow,
+        renderMode: state.renderMode, renderModeReason: state.renderModeReason,
+        renderModeSaved: storage.get('renderMode') || '', crashRecovered: !!state.crashRecovered,
+        crashFlag: storage.get('crashFlag3d') === '1', fridgeLike: !!(MODE_INFO && MODE_INFO.fridgeLike)
       };
     },
     state: function () {
@@ -3298,7 +3506,8 @@
         callToken: state.callToken, callCharacter: state.callCharacter ? state.callCharacter.id : '',
         callMode: state.callMode, callStartedAt: state.callStartedAt, demoPlaying: state.demoPlaying,
         busy: state.busy, notesOpen: state.notesOpen, notesFilter: state.notesFilter,
-        pendingModeSwitch: state.pendingModeSwitch, modalOpen: modalState.open
+        pendingModeSwitch: state.pendingModeSwitch, modalOpen: modalState.open,
+        renderMode: state.renderMode, stageFallback: !!state.stageFallback
       };
     },
     session: function () {
@@ -3322,6 +3531,7 @@
     setPrefs: function (k, v) {
       if (k === 'echoBlock') { prefs.echoBlock = !!v; storage.set('echoBlock', v ? '1' : '0'); }
       if (k === 'lowSpec') { prefs.lowSpec = !!v; storage.set('lowSpec', v ? '1' : '0'); }
+      if (k === 'renderMode') { storage.set('renderMode', v === '3d' ? '3d' : '2d'); }
       if (k === 'apiKey') { prefs.apiKey = String(v); storage.set('apiKey', String(v)); }
       if (k === 'mode') { prefs.mode = v; storage.set('mode', v); syncChips(); avatarCall('setMode', [v]); }
     },

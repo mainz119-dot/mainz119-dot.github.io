@@ -190,7 +190,8 @@
   function buildRenderer() {
     stageEl = document.getElementById('stage');
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+      // 웹(냉장고 3D 테스트)용: 안티앨리어싱 끔 · 저전력 GPU 요청 · 스텐실 버퍼 생략으로 최대한 가볍게
+      renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'low-power', stencil: false });
     } catch (e) {
       D.webgl = false;
       document.getElementById('fallback').style.display = 'flex';
@@ -488,6 +489,70 @@
     });
   }
 
+  // ---------------------------------------------------------------- 텍스처 축소(메모리 절약)
+  // VRM 텍스처는 최대 1024px 안팎이라 GPU 메모리를 크게 씁니다. 저사양 3D 에서는 512, 일반에서도 1024 로 제한합니다.
+  var TEX_MAX_LOW = 512;
+  var TEX_MAX_HIGH = 1024;
+
+  function shrinkTexture(tex, maxSize) {
+    try {
+      var img = tex && tex.image;
+      if (!img) return;
+      var w = img.width || img.videoWidth || 0;
+      var h = img.height || img.videoHeight || 0;
+      if (!w || !h) return;
+      if (w <= maxSize && h <= maxSize) return;
+      var scale = maxSize / (w > h ? w : h);
+      var cw = Math.max(1, Math.round(w * scale));
+      var ch = Math.max(1, Math.round(h * scale));
+      var cv = document.createElement('canvas');
+      cv.width = cw; cv.height = ch;
+      var ctx = cv.getContext('2d');
+      ctx.drawImage(img, 0, 0, cw, ch);
+      if (img.close) { try { img.close(); } catch (e1) {} }
+      tex.image = cv;
+      tex.needsUpdate = true;
+      D.texturesShrunk = (D.texturesShrunk || 0) + 1;
+    } catch (e) { D.errors.push('tex: ' + e); }
+  }
+
+  function shrinkSlot(v, maxSize) {
+    if (!v) return;
+    if (v.isTexture) { shrinkTexture(v, maxSize); return; }
+    // MToon 은 uniform 슬롯({ value: Texture })에 텍스처를 담습니다.
+    if (typeof v === 'object' && v.value && v.value.isTexture) shrinkTexture(v.value, maxSize);
+  }
+
+  function shrinkMaterial(m, maxSize) {
+    if (!m) return;
+    try {
+      // map·normalMap 같은 기본 재질 속성
+      for (var k in m) {
+        if (Object.prototype.hasOwnProperty.call(m, k)) shrinkSlot(m[k], maxSize);
+      }
+      // @pixiv/three-vrm MToon 의 텍스처 getter 들은 uniforms 를 거쳐 노출됩니다.
+      if (m.uniforms) {
+        for (var u in m.uniforms) {
+          if (Object.prototype.hasOwnProperty.call(m.uniforms, u)) shrinkSlot(m.uniforms[u], maxSize);
+        }
+      }
+      // 구버전 MToonMaterial 을 위한 대비
+      ['shadeMultiplyTexture', 'shadingShiftTexture', 'rimMultiplyTexture', 'uvAnimationMaskTexture', 'matcapTexture', 'outlineWidthMultiplyTexture'].forEach(function (n) {
+        try { shrinkSlot(m[n], maxSize); } catch (e2) {}
+      });
+    } catch (e) { D.errors.push('texMat: ' + e); }
+  }
+
+  function shrinkModelTextures(model, maxSize) {
+    if (!model || !model.scene || !maxSize) return;
+    model.scene.traverse(function (o) {
+      var mat = o.material;
+      if (!mat) return;
+      var mats = Array.isArray(mat) ? mat : [mat];
+      mats.forEach(function (m) { shrinkMaterial(m, maxSize); });
+    });
+  }
+
   function attachModel(gltf) {
     vrm = gltf.userData.vrm;
     if (!vrm) throw new Error('VRM 데이터를 찾지 못했습니다.');
@@ -509,10 +574,15 @@
         o.receiveShadow = false;
         if (o.material) {
           var mats = Array.isArray(o.material) ? o.material : [o.material];
-          mats.forEach(function (m) { if (m && m.map) m.map.anisotropy = 4; });
+          mats.forEach(function (m) { if (m && m.map) m.map.anisotropy = LOW.enabled ? 1 : 4; });
         }
       }
     });
+
+    // 텍스처 축소: 저사양 3D 는 1024px, 그 외 2048px 를 넘는 텍스처를 줄입니다.
+    D.texMax = LOW.enabled ? TEX_MAX_LOW : TEX_MAX_HIGH;
+    D.texturesShrunk = 0;
+    shrinkModelTextures(vrm, D.texMax);
 
     humanoidBones();
     setupExpressions();
