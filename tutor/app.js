@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var VERSION = 'web-1.1.0';
+  var VERSION = 'web-1.1.1';
 
   // ====================================================================== 기본 유틸
   function $(id) { return document.getElementById(id); }
@@ -2244,6 +2244,64 @@
     });
   }
 
+  // ---------------------------------------------------------- API 키 붙여넣기·해시(#key=) 가져오기
+  // 클립보드 글(여러 줄·따옴표·"API_KEY=" 같은 앞글자가 섞여도)에서 API 키 하나만 뽑아냅니다.
+  function extractApiKey(raw) {
+    var text = String(raw == null ? '' : raw).replace(/\u00a0/g, ' ')
+      .replace(/\r/g, '\n').replace(/^\s+|\s+$/g, '');
+    if (!text) return '';
+    // 여러 줄이 섞여 있어도 AIza로 시작하는 키 토큰을 먼저 찾습니다.
+    var m = text.match(/AIza[0-9A-Za-z_\-]{8,}/);
+    if (m) return m[0];
+    var first = text.split('\n')[0].replace(/^\s+|\s+$/g, '');
+    first = first.replace(/^['"`]+|['"`]+$/g, '');
+    if (/\s/.test(first)) first = first.split(/\s+/)[0];
+    return first;
+  }
+
+  function pasteKeyIntoField(keyInput) {
+    function manualHint() {
+      // 타이젠 삼성 인터넷처럼 navigator.clipboard.readText()가 없거나 거부될 때
+      toast('입력 칸을 누른 뒤 키보드 상단의 클립보드 아이콘을 이용해 주세요', 3600);
+      try { keyInput.focus(); } catch (e) {}
+    }
+    var clip = null;
+    try { clip = navigator.clipboard; } catch (e) {}
+    if (!clip || typeof clip.readText !== 'function') { manualHint(); return; }
+    try {
+      clip.readText().then(function (text) {
+        var key = extractApiKey(text);
+        if (!key) { toast('클립보드에서 API 키를 찾지 못했어요', 2600); return; }
+        keyInput.value = key;
+        toast('📋 붙여넣었어요. [저장]을 눌러 주세요', 2400);
+      }, manualHint);
+    } catch (e) { manualHint(); }
+  }
+
+  // 주소 끝의 #key=AIza... 를 읽어 저장하고, 주소창·방문 기록에서는 바로 지웁니다.
+  // 해시(# 뒤)는 서버 요청·로그로 전송되지 않습니다.
+  function consumeApiKeyHash() {
+    var h = '';
+    try { h = String(window.location.hash || ''); } catch (e) { return false; }
+    if (!h || h.length < 2) return false;
+    var m = /[#&]key=([^&]*)/.exec(h);
+    if (!m) return false;
+    var raw = m[1];
+    try { raw = decodeURIComponent(raw.replace(/\+/g, ' ')); } catch (e) {}
+    try {
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      } else {
+        window.location.hash = '';
+      }
+    } catch (e2) { try { window.location.hash = ''; } catch (e3) {} }
+    var key = extractApiKey(raw);
+    if (!key) return false;
+    prefs.apiKey = key;
+    storage.set('apiKey', key);
+    return true;
+  }
+
   // ---------------------------------------------------------- 설정
   function openSettingsSheet() {
     var saved = false;
@@ -2257,6 +2315,9 @@
       build: function (body) {
         // Gemini API 키
         body.appendChild(makeEl('span', 'fieldLabel', 'Gemini API 키 (첫 줄만)'));
+        // 냉장고(타이젠 삼성 인터넷)에서는 type="password" 입력란이 가상 키보드의 클립보드/붙여넣기 기능을
+        // 막는 경우가 있어 기본은 type="text"로 두고, 가리기는 👁️ 버튼으로만 켭니다. 옆에 📋 붙여넣기 버튼을 둡니다.
+        var keyRow = makeEl('div', 'keyRow');
         var keyInput = makeEl('input', 'field');
         keyInput.id = 'setKey';
         keyInput.type = 'text';
@@ -2265,8 +2326,32 @@
         keyInput.setAttribute('autocapitalize', 'off');
         keyInput.setAttribute('autocorrect', 'off');
         keyInput.setAttribute('spellcheck', 'false');
+        keyInput.setAttribute('enterkeyhint', 'done');
         keyInput.value = prefs.apiKey || '';
-        body.appendChild(keyInput);
+        keyRow.appendChild(keyInput);
+
+        var eyeBtn = makeEl('button', 'keyTool', '👁️');
+        eyeBtn.type = 'button';
+        eyeBtn.id = 'setKeyEye';
+        eyeBtn.setAttribute('aria-label', 'API 키 가리기 또는 보이기');
+        eyeBtn.setAttribute('aria-pressed', 'false');
+        on(eyeBtn, 'click', function () {
+          var maskedNow = keyInput.type === 'password';
+          keyInput.type = maskedNow ? 'text' : 'password';
+          eyeBtn.textContent = maskedNow ? '👁️' : '🙈';
+          eyeBtn.setAttribute('aria-pressed', maskedNow ? 'false' : 'true');
+        });
+        keyRow.appendChild(eyeBtn);
+
+        var pasteBtn = makeEl('button', 'keyTool', '📋 붙여넣기');
+        pasteBtn.type = 'button';
+        pasteBtn.id = 'setKeyPaste';
+        pasteBtn.setAttribute('aria-label', '클립보드의 API 키 붙여넣기');
+        on(pasteBtn, 'click', function () {
+          pasteKeyIntoField(keyInput);
+        });
+        keyRow.appendChild(pasteBtn);
+        body.appendChild(keyRow);
 
         var link = makeEl('button', 'linkBtn', '🔗 aistudio.google.com/apikey 에서 무료 키 발급');
         link.type = 'button';
@@ -3452,6 +3537,13 @@
 
   function boot() {
     bindUi();
+    if (consumeApiKeyHash()) {
+      // 주소(#key=...)로 받은 키는 첫 방문 안내 대신 바로 저장하고 알려 줍니다.
+      prefs.introShown = true;
+      storage.set('introShown', '1');
+      toast('🔑 API 키가 저장됐어요', 2800);
+      status('🔑 API 키가 저장됐어요 — 📞 를 눌러 실시간 대화를 시작하세요', C.gold);
+    }
     Speech.init();
     AudioIO.onPlaybackEnd = function () {
       if (state.live && state.live.state === 'LISTENING') setPose('listening');
