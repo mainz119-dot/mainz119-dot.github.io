@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var VERSION = 'web-1.1.1';
+  var VERSION = 'web-1.1.2';
 
   // ====================================================================== 기본 유틸
   function $(id) { return document.getElementById(id); }
@@ -2190,7 +2190,9 @@
       title: 'Gemini API 키가 필요해요',
       build: function (body) {
         body.appendChild(makeEl('div', 'introText',
-          'Google AI Studio에서 무료 키를 발급해 ⚙️ 설정에 넣으면 실시간 대화를 할 수 있어요.\n\n키 없이도 ✨ 데모로 캐릭터와 음성을 체험할 수 있습니다.'));
+          'Google AI Studio에서 무료 키를 발급해 ⚙️ 설정에 넣으면 실시간 대화를 할 수 있어요.\n\n' +
+          '📱 폰에서 키를 보내 왔다면, 폰 화면에 나온 6자리 숫자만 [📱 폰에서 키 가져오기] 키패드로 누르면 바로 저장돼요.\n\n' +
+          '키 없이도 ✨ 데모로 캐릭터와 음성을 체험할 수 있습니다.'));
       },
       actions: [
         { label: '닫기', cls: '', onClick: function (close) { close(); } },
@@ -2198,6 +2200,12 @@
           label: '✨ 데모', cls: 'accent', onClick: function (close) {
             close();
             runDemo();
+          }
+        },
+        {
+          label: '📱 폰에서 키 가져오기', cls: 'accent', id: 'promptImportKey', onClick: function (close) {
+            close();
+            openImportKeySheet();
           }
         },
         {
@@ -2223,7 +2231,8 @@
           '· 두 사람의 말이 자막으로 쌓이고, 중국어는 병음도 보여 줘요\n' +
           '· 자막 옆 ☆ 를 누르면 내 복습 노트에 담겨요 — 📚 에서 다시 듣고 외울 수 있어요\n' +
           '· 냉장고에서는 2D 가벼운 모드로 열려 3D를 내려받지 않아요 (⚙️ 설정의 [캐릭터 표시 방식]에서 3D로 바꿀 수 있고, 3D가 문제를 일으키면 다음 새로고침 때 자동으로 2D로 돌아와요)\n' +
-          '· ⚙️ 설정의 [반이중 에코 차단]이 기본으로 켜져 있어요\n\n' +
+          '· ⚙️ 설정의 [반이중 에코 차단]이 기본으로 켜져 있어요\n' +
+          '· 폰에서 API 키를 보내면 이 화면에서는 6자리 숫자만 터치해서 받을 수 있어요 (📱 폰에서 키 가져오기)\n\n' +
           '먼저 Google AI Studio에서 무료 API 키를 발급해 ⚙️ 설정에 넣어 주세요. 키는 코드에 없고 이 브라우저에만 저장돼요. 키가 없어도 ✨ 데모로 바로 체험할 수 있어요.'));
       },
       actions: [
@@ -2232,6 +2241,12 @@
           label: '✨ 데모로 체험', cls: 'accent', onClick: function (close) {
             close();
             runDemo();
+          }
+        },
+        {
+          label: '📱 폰에서 키 가져오기', cls: 'accent', id: 'introImportKey', onClick: function (close) {
+            close();
+            openImportKeySheet();
           }
         },
         {
@@ -2302,6 +2317,542 @@
     return true;
   }
 
+  // ---------------------------------------------------------- 폰→냉장고 API 키 릴레이 (1회용 + 종단간 암호화)
+  // 냉장고(타이젠 삼성 인터넷)에는 쓰기 편한 클립보드·붙여넣기가 없어, 폰에서 6자리 숫자 코드로
+  // API 키를 넘깁니다. 서버 없는 GitHub Pages라 외부 1회용 파이핑 릴레이(ppng.io)를 쓰고,
+  // 키는 6자리 숫자로 유도한 열쇠로 종단간 암호화(AES-GCM, 불가하면 SHA-256 CTR+MAC)합니다.
+  //  · 보내는 쪽(폰): POST https://ppng.io/<채널> — 받는 쪽이 GET할 때까지 대기
+  //  · 받는 쪽(냉장고): GET https://ppng.io/<채널> — 받는 즉시 릴레이에서 사라짐(서버에 남지 않음)
+  //  · 채널 이름은 숫자코드의 SHA-256 해시라 릴레이 서버에도 숫자 원문은 보이지 않습니다.
+  var KEY_RELAY = {
+    base: 'https://ppng.io/',
+    channelPrefix: 'tutor-key-v1-',
+    channelTag: 'tutor-key-channel-v1|',
+    encSalt: 'avatar-tutor-web-key-relay-v1',
+    jsTag: 'tutor-key-relay-js-v1|',
+    iterations: 100000,
+    sendTimeoutMs: 600000,
+    getTimeoutMs: 20000
+  };
+
+  function relayError(code, msg) { var e = new Error(msg); e.code = code; return e; }
+
+  // ----- UTF-8·Base64·SHA-256 (ES5, WebCrypto 없이도 동작하는 폴백용) -----
+  function utf8Bytes(str) {
+    str = String(str == null ? '' : str);
+    var out = [];
+    for (var i = 0; i < str.length; i++) {
+      var c = str.charCodeAt(i);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xC0 | (c >> 6), 0x80 | (c & 63));
+      else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < str.length) {
+        var c2 = str.charCodeAt(i + 1);
+        if (c2 >= 0xDC00 && c2 <= 0xDFFF) {
+          var cp = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00);
+          out.push(0xF0 | (cp >> 18), 0x80 | ((cp >> 12) & 63), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63));
+          i++;
+        } else {
+          out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+        }
+      } else {
+        out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      }
+    }
+    return new Uint8Array(out);
+  }
+
+  function utf8Decode(bytes) {
+    var s = '';
+    var i = 0;
+    while (i < bytes.length) {
+      var c = bytes[i++];
+      if (c < 0x80) s += String.fromCharCode(c);
+      else if (c >= 0xC0 && c < 0xE0) {
+        var c1 = bytes[i++];
+        s += String.fromCharCode(((c & 31) << 6) | (c1 & 63));
+      } else if (c >= 0xE0 && c < 0xF0) {
+        var c2 = bytes[i++], c3 = bytes[i++];
+        s += String.fromCharCode(((c & 15) << 12) | ((c2 & 63) << 6) | (c3 & 63));
+      } else {
+        var c4 = bytes[i++], c5 = bytes[i++], c6 = bytes[i++];
+        var cp = (((c & 7) << 18) | ((c4 & 63) << 12) | ((c5 & 63) << 6) | (c6 & 63)) - 0x10000;
+        s += String.fromCharCode(0xD800 + (cp >> 10), 0xDC00 + (cp & 1023));
+      }
+    }
+    return s;
+  }
+
+  function concatBytes(a, b, c) {
+    var total = (a ? a.length : 0) + (b ? b.length : 0) + (c ? c.length : 0);
+    var out = new Uint8Array(total);
+    var o = 0;
+    if (a) { out.set(a, o); o += a.length; }
+    if (b) { out.set(b, o); o += b.length; }
+    if (c) { out.set(c, o); }
+    return out;
+  }
+
+  var SHA256_K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ];
+
+  function sha256Bytes(bytes) {
+    var l = bytes.length;
+    var total = ((l + 9 + 63) >> 6) << 6;
+    var buf = new Uint8Array(total);
+    for (var i0 = 0; i0 < l; i0++) buf[i0] = bytes[i0] & 255;
+    buf[l] = 0x80;
+    var hi = Math.floor(l / 536870912);
+    var lo = (l * 8) >>> 0;
+    buf[total - 8] = (hi >>> 24) & 255; buf[total - 7] = (hi >>> 16) & 255;
+    buf[total - 6] = (hi >>> 8) & 255; buf[total - 5] = hi & 255;
+    buf[total - 4] = (lo >>> 24) & 255; buf[total - 3] = (lo >>> 16) & 255;
+    buf[total - 2] = (lo >>> 8) & 255; buf[total - 1] = lo & 255;
+    var h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a,
+        h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+    var w = new Uint32Array(64);
+    for (var off = 0; off < total; off += 64) {
+      var i;
+      for (i = 0; i < 16; i++) {
+        w[i] = ((buf[off + i * 4] << 24) | (buf[off + i * 4 + 1] << 16) | (buf[off + i * 4 + 2] << 8) | buf[off + i * 4 + 3]) >>> 0;
+      }
+      for (i = 16; i < 64; i++) {
+        var x = w[i - 15], y = w[i - 2];
+        var s0 = (((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3)) >>> 0;
+        var s1 = (((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10)) >>> 0;
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+      }
+      var a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+      for (i = 0; i < 64; i++) {
+        var S1 = (((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))) >>> 0;
+        var ch = ((e & f) ^ ((~e) & g)) >>> 0;
+        var t1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+        var S0 = (((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))) >>> 0;
+        var maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+        var t2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+      h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+    }
+    var out = new Uint8Array(32);
+    var hs = [h0, h1, h2, h3, h4, h5, h6, h7];
+    for (var j = 0; j < 8; j++) {
+      out[j * 4] = (hs[j] >>> 24) & 255; out[j * 4 + 1] = (hs[j] >>> 16) & 255;
+      out[j * 4 + 2] = (hs[j] >>> 8) & 255; out[j * 4 + 3] = hs[j] & 255;
+    }
+    return out;
+  }
+
+  function toHex(bytes) {
+    var s = '';
+    for (var i = 0; i < bytes.length; i++) {
+      var h = bytes[i].toString(16);
+      s += h.length < 2 ? '0' + h : h;
+    }
+    return s;
+  }
+
+  function sha256Hex(str) { return toHex(sha256Bytes(utf8Bytes(str))); }
+
+  function randomBytes(len) {
+    var b = new Uint8Array(len);
+    try { window.crypto.getRandomValues(b); return b; } catch (e) {
+      for (var i = 0; i < len; i++) b[i] = Math.floor(Math.random() * 256);
+      return b;
+    }
+  }
+
+  function randomCode6() {
+    var n = 0;
+    try {
+      var a = new Uint32Array(1);
+      window.crypto.getRandomValues(a);
+      n = a[0] % 1000000;
+    } catch (e) {
+      n = Math.floor(Math.random() * 1000000);
+    }
+    var s = String(n);
+    while (s.length < 6) s = '0' + s;
+    return s;
+  }
+
+  function hasSubtle() {
+    try {
+      return !!(window.crypto && window.crypto.subtle && window.crypto.subtle.importKey &&
+        window.crypto.subtle.deriveKey && window.crypto.subtle.encrypt && window.crypto.subtle.decrypt);
+    } catch (e) { return false; }
+  }
+
+  function relayChannelFor(code) {
+    return KEY_RELAY.channelPrefix + sha256Hex(KEY_RELAY.channelTag + code).slice(0, 32);
+  }
+
+  // ----- AES-GCM (WebCrypto, HTTPS 필요) -----
+  function subtleDeriveAes(code) {
+    var s = window.crypto.subtle;
+    return s.importKey('raw', utf8Bytes(code + '|tutor-key-enc-v1'), { name: 'PBKDF2' }, false, ['deriveKey'])
+      .then(function (base) {
+        return s.deriveKey(
+          { name: 'PBKDF2', salt: utf8Bytes(KEY_RELAY.encSalt), iterations: KEY_RELAY.iterations, hash: 'SHA-256' },
+          base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+      });
+  }
+
+  function subtleEncryptEnvelope(code, plainText) {
+    var iv = randomBytes(12);
+    return subtleDeriveAes(code).then(function (key) {
+      return window.crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv, tagLength: 128 }, key, utf8Bytes(plainText));
+    }).then(function (ctBuf) {
+      return { t: 'tutor-key-relay', v: 1, a: 'A256GCM', iv: bytesToB64(iv), d: bytesToB64(new Uint8Array(ctBuf)) };
+    });
+  }
+
+  function subtleDecryptEnvelope(code, env) {
+    var iv = b64ToBytes(env.iv);
+    var ct = b64ToBytes(env.d);
+    if (iv.length !== 12 || !ct.length) return Promise.reject(relayError('BAD_DATA', '암호문이 손상됐어요.'));
+    return subtleDeriveAes(code).then(function (key) {
+      return window.crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv, tagLength: 128 }, key, ct);
+    }).then(function (buf) { return utf8Decode(new Uint8Array(buf)); });
+  }
+
+  // ----- 폴백: SHA-256 CTR + MAC (WebCrypto가 없는 구형 브라우저용) -----
+  function jsKey(code) {
+    return sha256Bytes(utf8Bytes(KEY_RELAY.jsTag + code + '|' + KEY_RELAY.encSalt));
+  }
+
+  function jsKeystream(key, iv, len) {
+    var out = new Uint8Array(len);
+    var blocks = Math.ceil(len / 32);
+    for (var i = 0; i < blocks; i++) {
+      var inp = new Uint8Array(key.length + iv.length + 4);
+      inp.set(key, 0); inp.set(iv, key.length);
+      var o = key.length + iv.length;
+      inp[o] = (i >>> 24) & 255; inp[o + 1] = (i >>> 16) & 255; inp[o + 2] = (i >>> 8) & 255; inp[o + 3] = i & 255;
+      var b = sha256Bytes(inp);
+      for (var j = 0; j < 32 && i * 32 + j < len; j++) out[i * 32 + j] = b[j];
+    }
+    return out;
+  }
+
+  function jsEncryptEnvelope(code, plainText) {
+    var key = jsKey(code);
+    var iv = randomBytes(12);
+    var pt = utf8Bytes(plainText);
+    var ks = jsKeystream(key, iv, pt.length);
+    var ct = new Uint8Array(pt.length);
+    for (var i = 0; i < pt.length; i++) ct[i] = pt[i] ^ ks[i];
+    var mac = sha256Bytes(concatBytes(key, iv, ct)).subarray(0, 16);
+    return { t: 'tutor-key-relay', v: 1, a: 'S256CTR', iv: bytesToB64(iv), d: bytesToB64(ct), m: bytesToB64(mac) };
+  }
+
+  function jsDecryptEnvelope(code, env) {
+    var key = jsKey(code);
+    var iv = b64ToBytes(env.iv);
+    var ct = b64ToBytes(env.d);
+    var mac = b64ToBytes(env.m || '');
+    if (iv.length !== 12 || !ct.length || mac.length !== 16) throw relayError('BAD_DATA', '암호문이 손상됐어요.');
+    var want = sha256Bytes(concatBytes(key, iv, ct)).subarray(0, 16);
+    var diff = 0;
+    for (var i = 0; i < 16; i++) diff |= want[i] ^ mac[i];
+    if (diff !== 0) throw relayError('BAD_CODE', '숫자가 맞지 않아요.');
+    var ks = jsKeystream(key, iv, ct.length);
+    var pt = new Uint8Array(ct.length);
+    for (var j = 0; j < ct.length; j++) pt[j] = ct[j] ^ ks[j];
+    return utf8Decode(pt);
+  }
+
+  function encryptKeyEnvelope(code, plainText) {
+    if (hasSubtle()) {
+      return subtleEncryptEnvelope(code, plainText).then(null, function () {
+        return jsEncryptEnvelope(code, plainText);
+      });
+    }
+    return Promise.resolve(jsEncryptEnvelope(code, plainText));
+  }
+
+  function decryptKeyEnvelope(code, envelopeText) {
+    var env = null;
+    try { env = JSON.parse(String(envelopeText || '')); } catch (e) { env = null; }
+    if (!env || env.t !== 'tutor-key-relay' || typeof env.d !== 'string' || typeof env.iv !== 'string') {
+      return Promise.reject(relayError('BAD_DATA', '릴레이 응답 형식이 달라요.'));
+    }
+    if (env.a === 'A256GCM') {
+      if (!hasSubtle()) return Promise.reject(relayError('NO_CRYPTO', '이 브라우저에서는 이 형식의 암호를 풀 수 없어요.'));
+      return subtleDecryptEnvelope(code, env).then(null, function () {
+        throw relayError('BAD_CODE', '숫자가 맞지 않아요.');
+      });
+    }
+    if (env.a === 'S256CTR') {
+      try { return Promise.resolve(jsDecryptEnvelope(code, env)); }
+      catch (err) { return Promise.reject(err && err.code ? err : relayError('BAD_DATA', '암호를 풀지 못했어요.')); }
+    }
+    return Promise.reject(relayError('BAD_DATA', '알 수 없는 암호 방식이에요.'));
+  }
+
+  // ----- 릴레이 전송 (POST=보내는 쪽 대기, GET=받는 쪽 수신) -----
+  function relayFetch(method, channel, body, timeoutMs) {
+    var ctl = { aborted: false, timedOut: false, cancel: function () {} };
+    var timer = 0;
+    var ac = null;
+    try { if (window.AbortController) ac = new AbortController(); } catch (e) {}
+    var opts = { method: method, cache: 'no-store' };
+    if (body != null) {
+      opts.body = body;
+      opts.headers = { 'Content-Type': 'text/plain;charset=UTF-8' };
+    }
+    if (ac) opts.signal = ac.signal;
+    ctl.cancel = function () {
+      ctl.aborted = true;
+      if (timer) { clearTimeout(timer); timer = 0; }
+      try { if (ac) ac.abort(); } catch (e) {}
+    };
+    ctl.promise = new Promise(function (resolve, reject) {
+      if (typeof fetch !== 'function') { reject(relayError('NO_FETCH', '이 브라우저는 네트워크 전송을 지원하지 않아요.')); return; }
+      timer = setTimeout(function () {
+        timer = 0;
+        ctl.timedOut = true;
+        try { if (ac) ac.abort(); } catch (e) {}
+        reject(relayError('TIMEOUT', '응답이 없어요.'));
+      }, timeoutMs);
+      var f;
+      try { f = fetch(KEY_RELAY.base + channel, opts); }
+      catch (e) { clearTimeout(timer); timer = 0; reject(relayError('NETWORK', '릴레이에 연결하지 못했어요.')); return; }
+      f.then(function (res) {
+        if (timer) { clearTimeout(timer); timer = 0; }
+        if (!res.ok) { reject(relayError('HTTP', '릴레이가 응답하지 않아요 (코드 ' + res.status + ').')); return; }
+        if (method === 'GET') {
+          res.text().then(function (t) { resolve(t); }, function () { reject(relayError('NETWORK', '응답을 읽지 못했어요.')); });
+        } else {
+          res.text().then(function () { resolve(''); }, function () { resolve(''); });
+        }
+      }, function () {
+        if (timer) { clearTimeout(timer); timer = 0; }
+        if (ctl.timedOut) { reject(relayError('TIMEOUT', '응답이 없어요.')); return; }
+        if (ctl.aborted) { reject(relayError('ABORTED', '취소됐어요.')); return; }
+        reject(relayError('NETWORK', '릴레이에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.'));
+      });
+    });
+    return ctl;
+  }
+
+  function applyRelayedApiKey(key) {
+    prefs.apiKey = key;
+    storage.set('apiKey', key);
+    prefs.introShown = true;
+    storage.set('introShown', '1');
+    try {
+      var refs = openSettingsSheet._refs;
+      if (refs && refs.keyInput) refs.keyInput.value = key;
+    } catch (e) {}
+  }
+
+  // ----- 받는 쪽(냉장고): 6자리 숫자 키패드로 폰에서 키 가져오기 -----
+  function openImportKeySheet() {
+    var digits = '';
+    var busy = false;
+    var req = null;
+    var sheetClosed = false;
+
+    openSheet({
+      title: '📱 폰에서 키 가져오기',
+      build: function (body) {
+        body.appendChild(makeEl('div', 'introText',
+          '폰에서 튜터를 열고 ⚙️ 설정 → [📤 다른 기기로 키 보내기]를 누르면 6자리 숫자가 나와요.\n\n' +
+          '아래 키패드로 그 6자리를 누르면 폰에서 API 키를 받아와 바로 저장해요.'));
+
+        var slotsWrap = makeEl('div', 'keySlots');
+        slotsWrap.id = 'keySlots';
+        var slotEls = [];
+        for (var i = 0; i < 6; i++) {
+          var sl = makeEl('div', 'keySlot', '');
+          slotsWrap.appendChild(sl);
+          slotEls.push(sl);
+        }
+        body.appendChild(slotsWrap);
+
+        var stat = makeEl('div', 'keyRelayStatus', '폰 화면의 숫자 6자리를 눌러 주세요');
+        stat.id = 'keyImportStatus';
+
+        var pad = makeEl('div', 'keyPad');
+        pad.id = 'keyPad';
+        var btns = [];
+        var keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '지우기', '0', '⌫'];
+        keys.forEach(function (k) {
+          var b = makeEl('button', 'keyBtn' + (k.length > 1 ? ' fn' : ''), k);
+          b.type = 'button';
+          b.setAttribute('data-key', k);
+          b.setAttribute('aria-label', k === '⌫' ? '한 자리 지우기' : (k === '지우기' ? '모두 지우기' : '숫자 ' + k));
+          on(b, 'click', function () { onKeyTap(k); });
+          pad.appendChild(b);
+          btns.push(b);
+        });
+        body.appendChild(pad);
+        body.appendChild(stat);
+        renderSlots();
+
+        function setStatus(text, cls) {
+          stat.textContent = text;
+          stat.className = 'keyRelayStatus' + (cls ? ' ' + cls : '');
+        }
+        function renderSlots() {
+          for (var j = 0; j < 6; j++) {
+            slotEls[j].textContent = j < digits.length ? digits.charAt(j) : '';
+            slotEls[j].className = 'keySlot' + (j < digits.length ? ' fill' : '') + (j === digits.length && !busy ? ' cur' : '');
+          }
+        }
+        function setBusy(v) {
+          busy = v;
+          for (var j = 0; j < btns.length; j++) btns[j].disabled = v;
+          renderSlots();
+        }
+        function resetInput(msg, cls) {
+          digits = '';
+          if (req) { try { req.cancel(); } catch (e) {} req = null; }
+          setBusy(false);
+          if (msg) setStatus(msg, cls);
+          else setStatus('폰 화면의 숫자 6자리를 눌러 주세요', '');
+        }
+        function onKeyTap(k) {
+          if (busy) return;
+          if (k === '⌫') digits = digits.slice(0, -1);
+          else if (k === '지우기') digits = '';
+          else if (k.length === 1 && digits.length < 6) digits += k;
+          renderSlots();
+          if (digits.length === 6) beginFetch();
+        }
+        function beginFetch() {
+          setBusy(true);
+          setStatus('🔄 폰에서 키를 받아오는 중…', 'busy');
+          var code = digits;
+          var ch = relayChannelFor(code);
+          req = relayFetch('GET', ch, null, KEY_RELAY.getTimeoutMs);
+          req.promise.then(function (text) {
+            req = null;
+            if (sheetClosed) return;
+            if (!text) { resetInput('📭 빈 응답이 왔어요. 폰에서 [🔄 다시 보내기]를 누른 뒤 숫자를 다시 입력해 주세요.', 'bad'); return; }
+            return decryptKeyEnvelope(code, text).then(function (plain) {
+              if (sheetClosed) return;
+              var m = null;
+              try { m = JSON.parse(plain); } catch (e) { m = null; }
+              var key = extractApiKey(m && m.k ? String(m.k) : '');
+              if (!key) { resetInput('🔐 키를 읽지 못했어요. 폰에서 [🔄 다시 보내기]를 누른 뒤 다시 시도해 주세요.', 'bad'); return; }
+              applyRelayedApiKey(key);
+              closeSheet();
+              toast('🔑 API 키가 저장됐어요!', 3200);
+              status('🔑 API 키가 저장됐어요 — 📞 를 눌러 실시간 대화를 시작하세요', C.gold);
+            }, function (err) {
+              if (sheetClosed) return;
+              if (err && err.code === 'BAD_CODE') resetInput('🔐 숫자가 맞지 않아요. 폰 화면의 6자리를 확인하고 다시 눌러 주세요.', 'bad');
+              else resetInput('⚠️ ' + ((err && err.message) || '받아오지 못했어요.'), 'bad');
+            });
+          }, function (err) {
+            req = null;
+            if (sheetClosed) return;
+            if (err && err.code === 'ABORTED') return;
+            if (err && err.code === 'TIMEOUT') {
+              resetInput('⏱ ' + Math.round(KEY_RELAY.getTimeoutMs / 1000) +
+                '초 동안 응답이 없었어요. 폰에서 [📤 다른 기기로 키 보내기]를 누른 상태인지 확인하고, 숫자를 다시 눌러 주세요. (틀린 숫자면 응답이 없어요)', 'bad');
+            } else resetInput('⚠️ ' + ((err && err.message) || '받아오지 못했어요.'), 'bad');
+          });
+        }
+      },
+      onClose: function () {
+        sheetClosed = true;
+        if (req) { try { req.cancel(); } catch (e) {} req = null; }
+      },
+      actions: [
+        { label: '닫기', cls: '', onClick: function (close) { close(); } }
+      ]
+    });
+  }
+
+  // ----- 보내는 쪽(폰): 6자리 숫자를 띄우고 냉장고가 받아 갈 때까지 대기 -----
+  function openSendKeySheet(rawKey) {
+    var key = extractApiKey(rawKey || '');
+    if (!key) {
+      toast('보낼 API 키가 없어요. 먼저 키를 입력해 주세요', 2600);
+      return;
+    }
+    var code = '';
+    var req = null;
+    var closed = false;
+    var attempt = 0;
+    var codeEl = null;
+    var statEl = null;
+
+    openSheet({
+      title: '📤 다른 기기(냉장고)로 키 보내기',
+      build: function (body) {
+        body.appendChild(makeEl('div', 'introText',
+          '냉장고 튜터에서 [📱 폰에서 키 가져오기]를 누른 뒤 아래 6자리 숫자를 순서대로 누르면 API 키가 자동으로 저장돼요.\n\n' +
+          '이 화면을 닫으면 전송이 취소돼요.'));
+        var box = makeEl('div', 'keyCodeBox');
+        codeEl = makeEl('div', 'keyCodeDigits', '••• •••');
+        codeEl.id = 'keySendCode';
+        box.appendChild(codeEl);
+        body.appendChild(box);
+        statEl = makeEl('div', 'keyRelayStatus', '');
+        statEl.id = 'keySendStatus';
+        body.appendChild(statEl);
+        body.appendChild(makeEl('div', 'desc',
+          'API 키는 6자리 숫자로 암호화해 1회용 릴레이(ppng.io)로 보내요. 냉장고가 받아 가는 순간 릴레이에서 사라지고 서버에 남지 않아요.'));
+      },
+      onClose: function () {
+        closed = true;
+        if (req) { try { req.cancel(); } catch (e) {} req = null; }
+      },
+      actions: [
+        { label: '닫기', cls: '', onClick: function (close) { close(); } },
+        { label: '🔄 다시 보내기', cls: 'primary', id: 'keySendResend', onClick: function () { startSend(); } }
+      ]
+    });
+
+    function startSend() {
+      attempt++;
+      var myAttempt = attempt;
+      if (req) { try { req.cancel(); } catch (e) {} req = null; }
+      code = randomCode6();
+      codeEl.textContent = code.slice(0, 3) + ' ' + code.slice(3);
+      codeEl.style.color = '';
+      statEl.className = 'keyRelayStatus busy';
+      statEl.textContent = '🔐 암호화하는 중…';
+      var plain = JSON.stringify({ k: key, v: 1 });
+      encryptKeyEnvelope(code, plain).then(function (env) {
+        if (closed || myAttempt !== attempt) return;
+        statEl.textContent = '📡 냉장고에서 이 숫자를 입력하길 기다리는 중…';
+        var r = relayFetch('POST', relayChannelFor(code), JSON.stringify(env), KEY_RELAY.sendTimeoutMs);
+        req = r;
+        return r.promise.then(function () {
+          if (closed || myAttempt !== attempt) return;
+          codeEl.style.color = '#7CFFE4';
+          statEl.className = 'keyRelayStatus ok';
+          statEl.textContent = '✅ 냉장고로 전달 완료! 냉장고 화면에서 “API 키가 저장됐어요”를 확인하세요.';
+          toast('✅ 냉장고로 키를 보냈어요', 2800);
+        }, function (err) {
+          if (closed || myAttempt !== attempt) return;
+          if (err && err.code === 'ABORTED') return;
+          statEl.className = 'keyRelayStatus bad';
+          if (err && err.code === 'TIMEOUT') statEl.textContent = '⏱ 시간이 지나 취소됐어요. [🔄 다시 보내기]를 눌러 새 숫자를 받으세요.';
+          else statEl.textContent = '⚠️ ' + ((err && err.message) || '보내지 못했어요.');
+        });
+      }, function (err) {
+        if (closed || myAttempt !== attempt) return;
+        statEl.className = 'keyRelayStatus bad';
+        statEl.textContent = '⚠️ 암호화하지 못했어요: ' + ((err && err.message) || err);
+      });
+    }
+    startSend();
+  }
+
   // ---------------------------------------------------------- 설정
   function openSettingsSheet() {
     var saved = false;
@@ -2352,6 +2903,30 @@
         });
         keyRow.appendChild(pasteBtn);
         body.appendChild(keyRow);
+
+        // 폰→냉장고 키 넘기기: 냉장고에서는 6자리 숫자 키패드로, 폰에서는 6자리 코드로 보내기
+        var relayRow = makeEl('div', 'keyRelayRow');
+        var importBtn = makeEl('button', 'btn pill', '📱 폰에서 키 가져오기');
+        importBtn.type = 'button';
+        importBtn.id = 'setKeyImport';
+        on(importBtn, 'click', function () {
+          closeSheet();
+          openImportKeySheet();
+        });
+        relayRow.appendChild(importBtn);
+        var sendBtn = makeEl('button', 'btn pill', '📤 다른 기기(냉장고)로 키 보내기');
+        sendBtn.type = 'button';
+        sendBtn.id = 'setKeySend';
+        on(sendBtn, 'click', function () {
+          var typed = extractApiKey(keyInput.value);
+          if (!typed) { showTest('보낼 API 키가 없어요. 위 입력칸에 키를 먼저 넣어 주세요.', 'bad'); return; }
+          prefs.apiKey = typed;
+          storage.set('apiKey', typed);
+          closeSheet();
+          openSendKeySheet(typed);
+        });
+        relayRow.appendChild(sendBtn);
+        body.appendChild(relayRow);
 
         var link = makeEl('button', 'linkBtn', '🔗 aistudio.google.com/apikey 에서 무료 키 발급');
         link.type = 'button';
@@ -3571,7 +4146,7 @@
       storage.set('introShown', '1');
       setTimeout(function () { if (!modalState.open && !state.notesOpen) openIntroSheet(); }, 600);
     } else if (!prefs.apiKey) {
-      status('⚙️ 설정에서 Gemini API 키를 넣거나 ✨ 데모로 체험해 보세요');
+      status('⚙️ 설정에서 API 키를 넣거나 📱 폰에서 키 가져오기 · ✨ 데모로 체험해 보세요');
     }
   }
 
@@ -3627,7 +4202,20 @@
       if (k === 'apiKey') { prefs.apiKey = String(v); storage.set('apiKey', String(v)); }
       if (k === 'mode') { prefs.mode = v; storage.set('mode', v); syncChips(); avatarCall('setMode', [v]); }
     },
-    rerender: function () { renderNotes(); syncChips(); }
+    rerender: function () { renderNotes(); syncChips(); },
+    keyRelay: {
+      channelFor: function (code) { return relayChannelFor(String(code)); },
+      randomCode6: function () { return randomCode6(); },
+      sha256Hex: function (s) { return sha256Hex(String(s)); },
+      hasSubtle: function () { return hasSubtle(); },
+      encryptEnvelope: function (code, plain) { return encryptKeyEnvelope(String(code), String(plain)); },
+      encryptEnvelopeJs: function (code, plain) { return jsEncryptEnvelope(String(code), String(plain)); },
+      decryptEnvelope: function (code, text) { return decryptKeyEnvelope(String(code), String(text)); },
+      fetchRaw: function (method, channel, body, timeoutMs) { return relayFetch(method, channel, body == null ? null : String(body), timeoutMs || 20000); },
+      setGetTimeout: function (ms) { KEY_RELAY.getTimeoutMs = ms; },
+      openImportSheet: function () { openImportKeySheet(); },
+      openSendSheet: function (k) { openSendKeySheet(k); }
+    }
   };
 
   if (document.readyState === 'loading') {
