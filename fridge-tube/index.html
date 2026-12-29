@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#0b0f14">
+<meta name="description" content="삼성 패밀리허브 냉장고 세로 화면에 맞춘 유튜브 웹앱 — 화면 위치 위/중간/아래 선택, 광고 없는 우회 스트림 우선 재생과 공식 플레이어 자동 폴백">
+<title>fridge-tube · 냉장고 유튜브</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-position="bottom">
+<div id="app">
+  <header id="topbar">
+    <div class="brand"><span class="brand-icon">📺</span><span class="brand-name">fridge-tube</span></div>
+    <div id="pos-seg" class="seg" role="group" aria-label="재생 화면 위치">
+      <button type="button" class="seg-btn" data-pos="top" aria-pressed="false">위</button>
+      <button type="button" class="seg-btn" data-pos="middle" aria-pressed="false">중간</button>
+      <button type="button" class="seg-btn" data-pos="bottom" aria-pressed="true">아래</button>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="deck-top">
+      <form id="search-form" autocomplete="off">
+        <input id="search-input" type="search" enterkeyhint="search" placeholder="검색어 또는 유튜브 링크/ID 붙여넣기" aria-label="검색어 또는 유튜브 링크">
+        <button id="search-btn" type="submit">검색</button>
+      </form>
+      <div id="chips" role="group" aria-label="빠른 검색"></div>
+      <nav id="tabs" role="tablist" aria-label="목록 구분">
+        <button type="button" class="tab-btn" data-tab="search" role="tab" aria-selected="true">검색결과</button>
+        <button type="button" class="tab-btn" data-tab="favs" role="tab" aria-selected="false">⭐ 즐겨찾기</button>
+        <button type="button" class="tab-btn" data-tab="hist" role="tab" aria-selected="false">🕘 최근 본</button>
+      </nav>
+    </section>
+
+    <section id="list-top" class="hidden" aria-hidden="true">
+      <ul id="results-top" class="vid-list"></ul>
+    </section>
+
+    <section id="player-card" aria-label="플레이어">
+      <div id="player-box">
+        <video id="player-video" class="hidden" playsinline controls preload="auto"></video>
+        <iframe id="player-frame" class="hidden" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen frameborder="0" title="YouTube 플레이어"></iframe>
+        <div id="player-placeholder">
+          <div class="ph-icon">📺</div>
+          <div class="ph-text">영상을 고르면 여기에서 재생돼요</div>
+        </div>
+      </div>
+      <div id="player-bar">
+        <span id="mode-badge" class="badge idle">대기</span>
+        <span id="now-title" class="now-title"></span>
+        <button id="toggle-mode-btn" type="button" class="mode-btn hidden">공식 플레이어로 보기</button>
+      </div>
+    </section>
+
+    <section id="list-area" aria-label="영상 목록">
+      <ul id="results" class="vid-list"></ul>
+      <div id="list-msg" class="list-msg"></div>
+    </section>
+  </main>
+</div>
+<script src="instances.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
