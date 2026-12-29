@@ -2,8 +2,9 @@
  * fridge-tube — 삼성 패밀리허브(세로 화면)용 유튜브 웹앱
  *
  *  · 재생 화면 위치: 위 / 중간 / 아래 (localStorage 저장, 기본 '아래')
- *  · 재생: Piped / Invidious 공개 인스턴스에서 광고 없는 스트림을 먼저 시도하고,
- *          실패·타임아웃(약 6초) 시 YouTube 공식 임베드로 자동 전환
+ *  · 재생: 영상을 고르면 즉시 YouTube 공식 임베드로 재생 (우회 조회 없음)
+ *          플레이어 바의 `우회 시도` 버튼을 누르면 그때 Piped / Invidious 공개 인스턴스에서
+ *          광고 없는 스트림을 시도하고, 실패·타임아웃(약 6초) 시 공식 플레이어로 복귀
  *  · 문법: ES2018 이하 호환 (타이젠 구형 Chromium 대응)
  */
 (function (global) {
@@ -39,6 +40,13 @@
     loading: '우회 연결 중…',
     proxy: '우회 무광고',
     official: '공식 플레이어'
+  };
+
+  var TOGGLE_LABEL = {
+    idle: '우회 시도',
+    loading: '공식 플레이어로 바로 보기',
+    proxy: '공식 플레이어로 보기',
+    official: '우회 시도'
   };
 
   var QUICK_CHIPS = [
@@ -605,18 +613,12 @@
     els.badge.className = 'badge ' + m;
     els.badge.textContent = STATUS_LABEL[m] || STATUS_LABEL.idle;
     if (els.toggleBtn) {
-      if (m === 'loading') {
+      if (m === 'loading' || m === 'proxy' || m === 'official') {
         els.toggleBtn.classList.remove('hidden');
-        els.toggleBtn.textContent = '공식 플레이어로 바로 보기';
-      } else if (m === 'proxy') {
-        els.toggleBtn.classList.remove('hidden');
-        els.toggleBtn.textContent = '공식 플레이어로 보기';
-      } else if (m === 'official') {
-        els.toggleBtn.classList.remove('hidden');
-        els.toggleBtn.textContent = '우회 다시 시도';
+        els.toggleBtn.textContent = TOGGLE_LABEL[m];
       } else {
         els.toggleBtn.classList.add('hidden');
-        els.toggleBtn.textContent = '공식 플레이어로 보기';
+        els.toggleBtn.textContent = TOGGLE_LABEL.idle;
       }
     }
   }
@@ -658,6 +660,7 @@
     if (playerState.guard) { clearTimeout(playerState.guard); playerState.guard = null; }
     clearVideoEl();
     hidePlaceholder();
+    playerState.instance = null;
     els.frame.src = buildEmbedUrl(video.id);
     els.frame.classList.remove('hidden');
     setMode('official');
@@ -763,20 +766,35 @@
     return chain;
   }
 
+  // 기본 재생: 우회 인스턴스를 조회하지 않고 즉시 공식 임베드로 띄운다.
   function playVideo(video) {
     if (!video || !video.id) return;
-    playerState.token++;
-    var token = playerState.token;
-    playerState.current = copyVideo(video);
+    playerState.token++; // 진행 중이던 우회 시도가 있으면 무효화
     if (playerState.guard) { clearTimeout(playerState.guard); playerState.guard = null; }
+    playerState.current = copyVideo(video);
+    playerState.instance = null;
     addHistory(video);
     updateNowTitle();
     clearVideoEl();
     clearFrameEl();
     hidePlaceholder();
-    setMode('loading');
+    showOfficial(playerState.current);
     if (state.tab === 'hist') renderList();
     else highlightActive();
+  }
+
+  // 수동 `우회 시도` 버튼: 지금 재생 중인 영상을 우회 스트림으로 다시 시도해 본다.
+  function tryProxy() {
+    var v = playerState.current;
+    if (!v || !v.id) return;
+    playerState.token++;
+    var token = playerState.token;
+    if (playerState.guard) { clearTimeout(playerState.guard); playerState.guard = null; }
+    playerState.instance = null;
+    clearVideoEl();
+    clearFrameEl();
+    hidePlaceholder();
+    setMode('loading');
 
     playerState.guard = setTimeout(function () {
       if (token === playerState.token && playerState.mode === 'loading') {
@@ -795,7 +813,7 @@
       playerState.token++;
       showOfficial(v);
     } else if (playerState.mode === 'official') {
-      playVideo(v);
+      tryProxy();
     }
   }
 
@@ -1115,14 +1133,13 @@
     setTabUI('search');
     setBadge();
     renderList();
-    // 살아 있는 Invidious API 인스턴스 목록을 백그라운드로 갱신 (실패해도 무시)
-    try { dynamicInvidiousBases(); } catch (e) {}
   }
 
   var api = {
     CONFIG: CONFIG,
     KEY: KEY,
     STATUS_LABEL: STATUS_LABEL,
+    TOGGLE_LABEL: TOGGLE_LABEL,
     QUICK_CHIPS: QUICK_CHIPS,
     normalizeId: normalizeId,
     extractVideoIdFromUrl: extractVideoIdFromUrl,
@@ -1146,6 +1163,7 @@
     getFavorites: function () { return state.favorites; },
     getHistory: function () { return state.history; },
     playVideo: playVideo,
+    tryProxy: tryProxy,
     toggleFavorite: toggleFavorite,
     switchTab: switchTab,
     handleSearchInput: handleSearchInput,
